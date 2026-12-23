@@ -1,0 +1,6 @@
+# micro_wake_word comes from ./fetch_mww.sh (components/), patched for the S3
+dependencies:
+  idf: ">=5.3"
+  espressif/esp32-camera: "^2.0.13"
+  # micro_wake_word_standalone (Jan 2025) includes tensorflow/lite/core/c/common.h, gone in esp-tflite-micro 1.4
+  espressif/esp-tflite-micro: ">=1.3.0,<1.3.4"

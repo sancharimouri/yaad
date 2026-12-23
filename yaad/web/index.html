@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1E2559">
+<link rel="manifest" href="manifest.json">
+<title>Yaad</title>
+<style>
+  :root {
+    --ink: #1E2559; --ink-soft: #545b86; --paper: #EEF0EC; --sheet: #FAFBF8; --line: #d6d9d2;
+    --turmeric: #D99A1E; --leaf: #3E7C59; --sindoor: #B23A2E;
+    --f: "Noto Sans Bengali", "Noto Sans Devanagari", "Hind Siliguri", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 var(--f); }
+  header { padding: 18px 20px 10px; display: flex; align-items: baseline; gap: 10px; }
+  header h1 { font-size: 26px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+  header .who { color: var(--ink-soft); font-size: 15px; flex: 1; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--line); align-self: center; }
+  .dot.on { background: var(--leaf); }
+  main { padding: 0 20px 96px; max-width: 640px; }
+  section { display: none; } section.show { display: block; }
+  h2 { font-size: 19px; font-weight: 600; margin: 22px 0 8px; }
+  p.hint { color: var(--ink-soft); margin: 4px 0 12px; font-size: 15px; }
+  .sheet { background: var(--sheet); border: 1px solid var(--line); border-radius: 14px; padding: 4px 16px; }
+  .row { padding: 12px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 52px 1fr; gap: 10px; }
+  .row:last-child { border-bottom: 0; }
+  .row time { color: var(--ink-soft); font-size: 14px; font-variant-numeric: tabular-nums; padding-top: 2px; }
+  .row b { font-weight: 600; }
+  .row input.words { margin-top: 6px; font-size: 14px; padding: 6px 10px; }
+  /* memory confidence as a kantha running stitch: dense = sure, sparse = maybe */
+  .stitch { height: 6px; margin-top: 7px; width: 100%; max-width: 220px;
+    background: repeating-linear-gradient(90deg, var(--ink) 0 var(--s), transparent var(--s) 12px); border-radius: 3px; }
+  .stitch.live { background: var(--leaf); }
+  .conf { font-size: 13px; color: var(--ink-soft); }
+  button, .btn { font: 600 15px var(--f); border-radius: 10px; border: 1.5px solid var(--ink); background: var(--ink);
+    color: var(--sheet); padding: 10px 16px; cursor: pointer; }
+  button.quiet { background: transparent; color: var(--ink); }
+  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 3px solid var(--turmeric); outline-offset: 2px; }
+  input, textarea, select { font: 16px var(--f); color: var(--ink); width: 100%; padding: 10px 12px; border-radius: 10px;
+    border: 1.5px solid var(--line); background: var(--sheet); margin: 4px 0 10px; }
+  label { font-size: 14px; color: var(--ink-soft); }
+  .pair { display: flex; gap: 8px; flex-wrap: wrap; } .pair > * { flex: 1; }
+  .wait { border-left: 4px solid var(--turmeric); padding-left: 12px; margin: 12px 0; }
+  .said { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .said .q { color: var(--ink-soft); font-size: 14px; }
+  .mic { width: 100%; padding: 18px; font-size: 17px; margin-top: 8px; }
+  .mic.rec { background: var(--sindoor); border-color: var(--sindoor); }
+  .photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .photos img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; }
+  .firstrun { background: #fff6e0; border-left: 4px solid var(--turmeric, #D99A1E); padding: 10px 12px; border-radius: 8px; margin: 8px 0; }
+  .photos .ph { padding: 0; border: 0; background: none; }
+  dialog#ex { border: 0; border-radius: 14px; padding: 14px; max-width: 520px; width: 92vw; }
+  dialog#ex img { width: 100%; border-radius: 10px; }
+  dialog#ex .big { font-size: 22px; margin: 12px 0 4px; }
+  dialog#ex #exA { font-size: 20px; font-weight: 600; }
+  .err { color: var(--sindoor); font-size: 14px; min-height: 1em; }
+  .badge { background: var(--turmeric); color: var(--ink); border-radius: 9px; font-size: 12px; padding: 0 6px; margin-left: 3px; }
+  nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; background: var(--sheet); border-top: 1px solid var(--line);
+    padding-bottom: env(safe-area-inset-bottom); }
+  nav button { flex: 1; background: none; border: 0; color: var(--ink-soft); font-weight: 500; padding: 14px 0; border-radius: 0; }
+  nav button[aria-current="page"] { color: var(--ink); font-weight: 700; box-shadow: inset 0 3px 0 var(--ink); }
+  @media (prefers-reduced-motion: no-preference) { .said.new { animation: arrive .35s ease-out; }
+    @keyframes arrive { from { background: #e9dfc4; } to { background: transparent; } } }
+</style>
+</head>
+<body>
+<header><h1>Yaad</h1><span class="who" id="who"></span><span class="dot" id="dot" title="Hub connection"></span></header>
+<main>
+  <section id="today" class="show">
+    <div class="firstrun" id="firstRun" hidden>New here? Start in <b>Reports → Settings</b>: the patient's name and what
+      the family calls them. Then add family under <b>People</b> and the things that go missing under <b>Approve</b>.</div>
+    <h2>Today</h2>
+    <p class="hint">What Yaad remembers. The stitch shows how sure it is: a full line means seen live, a sparse one means maybe.</p>
+    <div class="sheet" id="diary"></div>
+    <h2>Find an object</h2>
+    <div class="pair"><input id="findObj" placeholder="spectacles"><button class="quiet" onclick="find()">Show last places</button></div>
+    <div class="sheet" id="found" hidden></div>
+    <h2>Kept photos</h2>
+    <p class="hint">Moments with family, kept for memory exercise.</p>
+    <div class="photos" id="photos"></div>
+  </section>
+
+  <section id="ask">
+    <h2>Talk to Mon</h2>
+    <p class="hint">Ask as the patient would, or tell Mon where something was put. Answers also play on the wearable.</p>
+    <textarea id="askText" rows="2" placeholder="আমার চশমা কোথায়?"></textarea>
+    <button onclick="ask()">Ask Mon</button>
+    <button class="mic" id="mic" aria-pressed="false">Hold to speak</button>
+    <div class="err" id="askErr"></div>
+    <div id="said"></div>
+  </section>
+
+  <section id="approve">
+    <h2>Waiting for you</h2>
+    <p class="hint">Yaad never starts a reminder or tracks a new object until someone approves it.</p>
+    <div id="pending"></div>
+    <h2>Reminders</h2>
+    <div class="sheet" id="active"></div>
+    <h2>Add a reminder</h2>
+    <input id="remText" placeholder="Blood pressure tablet after breakfast">
+    <div class="pair"><input id="remTime" type="time" value="08:30"><input id="remBy" placeholder="Your name"></div>
+    <button onclick="addReminder()">Add reminder</button>
+    <h2>Objects Yaad looks for</h2>
+    <div class="sheet" id="objs"></div>
+    <div class="pair"><input id="objName" placeholder="hearing aid"><button class="quiet" onclick="addObj()">Add object</button></div>
+  </section>
+
+  <section id="people">
+    <h2>Family and friends</h2>
+    <p class="hint">Only people added here are ever named. Unknown faces are not stored.</p>
+    <div class="sheet" id="plist"></div>
+    <h2>Add a person</h2>
+    <div class="pair"><input id="pName" placeholder="Rahul"><input id="pRel" placeholder="son"></div>
+    <input id="pNote" placeholder="Lives in Pune (optional)">
+    <button onclick="addPerson()">Add person</button>
+    <div class="err" id="pErr"></div>
+    <h2>Wake words in your voices</h2>
+    <p class="hint">Say a name you call the patient ("Maa", "Dida") or "Mon", the way you usually do. Ten recordings each,
+      from different family members, teach the wearable your voices.</p>
+    <div class="pair"><input id="wWord" placeholder="maa" aria-label="Wake word"><button class="quiet" id="wRec" onclick="addWake()">Record 2 seconds</button></div>
+    <div class="conf" id="wCounts"></div>
+  </section>
+
+  <section id="reports">
+    <h2>Reports for the doctor</h2>
+    <p class="hint">A log of everyday behaviour at home, not a diagnosis.</p>
+    <label for="repEnd">Ending on</label><input id="repEnd" type="date">
+    <label><input type="checkbox" id="repSim" style="width:auto"> Demo data (marks the PDF as simulated)</label>
+    <div class="pair"><button onclick="report('weekly')">Weekly PDF</button><button class="quiet" onclick="report('monthly')">Monthly PDF</button></div>
+    <h2>Settings</h2>
+    <label for="sName">Patient's name</label>
+    <input id="sName" placeholder="Shanti Devi">
+    <label for="sCall">What the family calls them (Mon says this)</label>
+    <input id="sCall" placeholder="মা">
+    <label for="sLang">Patient's language</label>
+    <select id="sLang"><option value="bn">Bengali</option><option value="hi">Hindi</option><option value="en">English</option></select>
+    <label><input type="checkbox" id="sNames" style="width:auto"> Say who is in front when Mon wakes</label>
+    <label for="sCctv">Room cameras (one per line: room = rtsp address)</label>
+    <textarea id="sCctv" rows="3" placeholder="bedroom = rtsp://192.168.1.20:8080/h264"></textarea>
+    <button onclick="saveSettings()">Save settings</button>
+  </section>
+</main>
+<nav>
+  <button data-tab="today" aria-current="page">Today</button>
+  <button data-tab="ask">Ask</button>
+  <button data-tab="approve">Approve<span class="badge" id="nPending" hidden></span></button>
+  <button data-tab="people">People</button>
+  <button data-tab="reports">Reports</button>
+</nav>
+<script>
+const $ = id => document.getElementById(id);
+const api = async (path, body, raw) => {
+  const r = await fetch(path, body === undefined ? {} : {method: "POST", headers: raw ? {} : {"Content-Type": "application/json"},
+    body: raw ? body : JSON.stringify(body)});
+  if (r.status === 401) $("firstRun").hidden = false, $("firstRun").textContent =
+    "This phone isn't connected to the hub yet. Open the link the hub printed when it started (it has the key) once.";
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  return r.json();
+};
+let PHOTOS = [], EX = null;   // kept photos + the one open in the memory exercise
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const stitch = (p, live) => `<div class="stitch ${live ? "live" : ""}" style="--s:${Math.max(1, Math.round(p * 11))}px"></div>
+  <span class="conf">${live ? "seen live" : Math.round(p * 100) + "% sure"}</span>`;
+
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.removeAttribute("aria-current"));
+  b.setAttribute("aria-current", "page");
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("show", s.id === b.dataset.tab));
+  ({today: loadToday, approve: loadApprove, people: loadPeople, reports: loadSettings})[b.dataset.tab]?.();
+});
+
+async function loadToday() {
+  const {diary} = await api("/api/diary");
+  $("diary").innerHTML = diary.filter(r => r.kind !== "reminder").map(r => `<div class="row"><time>${esc((r.time || "").slice(11))}</time><div>
+    ${r.kind === "visit" ? `<b>${esc(r.who)}</b> was here` : r.kind === "object" ? `<b>${esc(r.object)}</b>: ${esc(r.where)}` : esc(r.note)}
+    ${r.kind === "object" ? stitch(r.confidence, r.source.includes("live")) : ""}</div></div>`).join("")
+    || `<p class="hint">Nothing yet today. Snapshots and conversations will appear here.</p>`;
+  const imgs = await api("/api/images");
+  PHOTOS = imgs;
+  $("photos").innerHTML = imgs.map((i, k) => `<button class="ph" onclick="exercise(${k})" aria-label="Memory exercise: photo ${k + 1}"><img src="${i.url}" alt="" loading="lazy"></button>`).join("")
+    || `<p class="hint">No photos kept yet.</p>`;
+}
+async function find() {
+  const obj = $("findObj").value.trim(); if (!obj) return;
+  const {where} = await api("/api/diary?obj=" + encodeURIComponent(obj));
+  $("found").hidden = false;
+  $("found").innerHTML = where.map(w => `<div class="row"><time>${new Date(w.ts * 1000).toTimeString().slice(0, 5)}</time><div>
+    <b>${esc(w.location || "somewhere")}</b>${w.room ? " in the " + esc(w.room) : ""} <span class="conf">(${esc(w.source)}${w.speaker ? ", " + esc(w.speaker) : ""})</span>
+    ${stitch(w.confidence, w.source === "cctv" && w.age_h < 0.1)}</div></div>`).join("") || `<p class="hint">Yaad hasn't seen ${esc(obj)} yet.</p>`;
+}
+
+function showSaid(m, q) {
+  const d = document.createElement("div"); d.className = "said new";
+  d.innerHTML = (q ? `<div class="q">${esc(q)}</div>` : "") + esc(m.say) + (m.names ? `<div class="q">In front: ${m.names.map(esc).join(", ")}</div>` : "");
+  $("said").prepend(d);
+  if (m.audio_url) new Audio(m.audio_url).play().catch(() => {});
+}
+async function ask() {
+  const text = $("askText").value.trim(); if (!text) return;
+  $("askErr").textContent = "";
+  try { await api("/api/ask", {text}); $("askText").value = ""; } catch (e) { $("askErr").textContent = "Mon couldn't answer: " + e.message; }
+}
+
+// hold-to-speak: record 16 kHz mono PCM16 in the browser (the hub's format) and send it
+let rec;
+async function startRec() {
+  const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+  const ctx = new AudioContext({sampleRate: 16000}), src = ctx.createMediaStreamSource(stream);
+  const node = ctx.createScriptProcessor(4096, 1, 1), chunks = [];
+  node.onaudioprocess = e => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  src.connect(node); node.connect(ctx.destination);
+  rec = {stop: async () => { node.disconnect(); stream.getTracks().forEach(t => t.stop()); await ctx.close();
+    const n = chunks.reduce((a, c) => a + c.length, 0), pcm = new Int16Array(n); let o = 0;
+    for (const c of chunks) for (const v of c) pcm[o++] = Math.max(-1, Math.min(1, v)) * 32767;
+    return pcm.buffer; }};
+}
+const mic = $("mic");
+mic.onpointerdown = async () => { try { await startRec(); mic.classList.add("rec"); mic.textContent = "Listening… let go to send"; mic.setAttribute("aria-pressed", "true"); }
+  catch { $("askErr").textContent = "Microphone blocked. Allow it in the browser, or type instead."; } };
+mic.onpointerup = mic.onpointerleave = async () => {
+  if (!rec) return; const buf = await rec.stop(); rec = null;
+  mic.classList.remove("rec"); mic.textContent = "Hold to speak"; mic.setAttribute("aria-pressed", "false");
+  try { const r = await api("/api/ask/audio", buf, true); $("askErr").textContent = "Heard: " + r.heard; } catch (e) { $("askErr").textContent = e.message; }
+};
+
+async function loadApprove() {
+  const [rems, objs] = await Promise.all([api("/api/reminders"), api("/api/objects")]);
+  const prop = rems.filter(r => r.status === "proposed");
+  $("pending").innerHTML = prop.map(r => `<div class="wait"><div>Reminder: ${esc(r.text)}</div><div class="conf">${esc(r.source)} · ${esc(r.schedule)}</div>
+      <div class="pair"><input type="time" id="t${r.id}" aria-label="Time"><button onclick="reviewRem(${r.id},true)">Approve</button><button class="quiet" onclick="reviewRem(${r.id},false)">Decline</button></div></div>`).join("")
+    + objs.proposed.map(o => `<div class="wait"><div>Start tracking <b>${esc(o.name)}</b>?</div><div class="conf">seen on ${JSON.parse(o.seen_days).length} days, asked about ${o.asked} times</div>
+      <div class="pair"><button onclick="reviewObj('${esc(o.name)}',true)">Track it</button><button class="quiet" onclick="reviewObj('${esc(o.name)}',false)">Ignore</button></div></div>`).join("")
+    || `<p class="hint">Nothing waiting.</p>`;
+  const n = prop.length + objs.proposed.length; $("nPending").hidden = !n; $("nPending").textContent = n;
+  $("active").innerHTML = rems.filter(r => r.status === "active").map(r => `<div class="row"><time>${esc(r.schedule.replace("daily ", ""))}</time><div>${esc(r.text)}<div class="conf">approved by ${esc(r.approved_by)}</div></div></div>`).join("") || `<p class="hint">No reminders yet.</p>`;
+  $("objs").innerHTML = objs.listed.map(o => `<div class="row"><time></time><div>${esc(o.name)}
+    <input class="words" value="${esc(o.words || "")}" placeholder="what the family calls it (চশমা, ऐनक)"
+      aria-label="Words for ${esc(o.name)}" onchange="saveWords('${esc(o.name)}', this.value)"></div></div>`).join("") || `<p class="hint">Add the things that go missing most.</p>`;
+}
+async function reviewRem(id, approve) {
+  const t = $("t" + id)?.value;
+  await api(`/api/reminders/${id}/review`, {approve, by: $("remBy").value || "family", schedule: t ? "daily " + t : null}); loadApprove();
+}
+async function reviewObj(name, approve) { await api(`/api/objects/${encodeURIComponent(name)}/review`, {approve}); loadApprove(); }
+async function addReminder() {
+  if (!$("remText").value.trim()) return;
+  await api("/api/reminders", {text: $("remText").value, schedule: "daily " + $("remTime").value, by: $("remBy").value || "family"});
+  $("remText").value = ""; loadApprove();
+}
+async function saveWords(name, words) { await api(`/api/objects/${encodeURIComponent(name)}/words`, {words}); }
+async function addObj() { if (!$("objName").value.trim()) return; await api("/api/objects", {name: $("objName").value}); $("objName").value = ""; loadApprove(); }
+
+async function loadPeople() {
+  const ps = await api("/api/people");
+  $("plist").innerHTML = ps.map(p => `<div class="row"><time></time><div><b>${esc(p.name)}</b>, ${esc(p.relation)}
+    <div class="conf">${p.faces} photos · ${p.voices} voice samples</div>
+    <div class="pair"><label class="btn quiet" style="text-align:center">Add photo<input type="file" accept="image/*" capture="environment" hidden onchange="addFace(${p.id}, this)"></label>
+    <button class="quiet" onclick="addVoice(${p.id}, this)">Record voice (5 s)</button></div></div></div>`).join("") || `<p class="hint">Add the people the patient sees most.</p>`;
+}
+async function addPerson() {
+  $("pErr").textContent = "";
+  if (!$("pName").value.trim() || !$("pRel").value.trim()) { $("pErr").textContent = "Enter a name and how they're related."; return; }
+  await api("/api/people", {name: $("pName").value.trim(), relation: $("pRel").value.trim(), note: $("pNote").value.trim()});
+  ["pName", "pRel", "pNote"].forEach(i => $(i).value = ""); loadPeople();
+}
+async function addFace(id, input) {
+  try { await api(`/api/people/${id}/face`, input.files[0], true); loadPeople(); } catch (e) { $("pErr").textContent = e.message; }
+}
+async function addVoice(id, btn) {
+  try { await startRec(); btn.textContent = "Recording…"; await new Promise(r => setTimeout(r, 5000));
+    const buf = await rec.stop(); rec = null; await api(`/api/people/${id}/voice`, buf, true); loadPeople(); }
+  catch (e) { $("pErr").textContent = e.message; }
+}
+
+async function loadWake() {
+  const c = await api("/api/wake_samples");
+  $("wCounts").textContent = Object.entries(c).map(([w, n]) => `${w}: ${n}`).join(" · ") || "No recordings yet.";
+}
+async function addWake() {
+  const word = $("wWord").value.trim(), btn = $("wRec");
+  if (!word) { $("pErr").textContent = "Type the word first."; return; }
+  try { await startRec(); btn.textContent = "Say it now…"; await new Promise(r => setTimeout(r, 2000));
+    const buf = await rec.stop(); rec = null; await api(`/api/wake_samples/${encodeURIComponent(word)}`, buf, true); loadWake(); }
+  catch (e) { $("pErr").textContent = e.message; }
+  btn.textContent = "Record 2 seconds";
+}
+
+function report(kind) {
+  const end = $("repEnd").value, sim = $("repSim").checked;
+  window.open(`/api/report/${kind}?simulated=${sim}` + (end ? "&end=" + end : ""), "_blank");
+}
+async function loadSettings() {
+  const {patient, settings} = await api("/api/settings");
+  $("sName").value = patient.name || ""; $("sCall").value = patient.address_as || "";
+  $("sLang").value = patient.language; $("sNames").checked = !!settings.announce_names;
+  $("sCctv").value = Object.entries(settings.cctv || {}).map(([k, v]) => `${k} = ${v}`).join("\n");
+}
+async function saveSettings() {
+  const cctv = Object.fromEntries($("sCctv").value.split("\n").map(l => l.split("=").map(s => s.trim())).filter(p => p.length >= 2 && p[0]).map(p => [p[0], p.slice(1).join("=")]));
+  const patient = {language: $("sLang").value, address_as: $("sCall").value.trim()};
+  if ($("sName").value.trim()) patient.name = $("sName").value.trim();
+  await api("/api/settings", {patient, settings: {announce_names: $("sNames").checked, cctv}});
+}
+
+function connect() {
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onopen = () => $("dot").classList.add("on");
+  ws.onclose = () => { $("dot").classList.remove("on"); setTimeout(connect, 3000); };
+  ws.onmessage = e => showSaid(JSON.parse(e.data));
+}
+api("/api/settings").then(({patient}) => $("who").textContent = patient.name).catch(() => {});
+connect(); loadToday(); loadApprove(); loadWake();
+api("/api/settings").then(({patient}) => { $("firstRun").hidden = patient.name && patient.name !== "Patient"; });
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+</script>
+<dialog id="ex">
+  <img id="exImg" alt="">
+  <p class="big" id="exQ">Who is this?</p>
+  <p id="exA" hidden></p>
+  <div class="pair"><button onclick="reveal()">Show me</button><button class="quiet" onclick="$('ex').close()">Close</button></div>
+</dialog>
+<script>
+// memory exercise: look, try to remember, then see who it was and when
+function exercise(k) {
+  EX = PHOTOS[k]; $("exImg").src = EX.url; $("exA").hidden = true;
+  const who = JSON.parse(EX.people || "[]");
+  $("exQ").textContent = who.length > 1 ? "Who are they?" : "Who is this?";
+  $("ex").showModal();
+}
+function reveal() {
+  const who = JSON.parse(EX.people || "[]"), when = new Date(EX.ts * 1000);
+  $("exA").textContent = (who.length ? who.join(" and ") : "Someone at home") + " · " +
+    when.toLocaleDateString(undefined, {weekday: "long", day: "numeric", month: "long"});
+  $("exA").hidden = false;
+}
+</script>
+</body>
+</html>

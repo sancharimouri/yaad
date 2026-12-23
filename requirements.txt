@@ -1,0 +1,18 @@
+# Yaad hub (laptop). The LLM runs in Ollama (installed by setup.sh), not pip.
+# torch pinned: newer releases dropped torch.jit.load (silero) and broke transformers 4.x imports (VitsModel)
+torch==2.9.1
+torchaudio==2.9.1
+fastapi
+uvicorn[standard]
+onnxruntime
+opencv-python-headless
+ultralytics
+silero-vad
+speechbrain
+sentence-transformers
+transformers<5
+librosa
+soundfile
+numpy
+reportlab
+matplotlib
