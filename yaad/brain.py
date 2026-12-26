@@ -254,8 +254,26 @@ _WHEN = re.compile(r"কি বার|কী বার|কত তারিখ|�
 
 
 def when_fast(text):
-    """Day/date/time questions are answered from the clock, never from the model's guess."""
+    """Day/date/time questions are answered from the clock, never from the model's guess.
+    'What time is my medicine?' is not a clock question (medicine_fast runs first)."""
     return bool(_WHEN.search(text))
+
+
+MEDICINE = re.compile(r"ওষুধ|ওষুদ|ট্যাবলেট|বড়ি|দাওয়াই|ইনসুলিন|इंसुलिन|दवा|दवाई|गोली|टैबलेट|"
+                      r"medicine|medication|tablet|pill|insulin", re.I)
+
+
+_ASKS = re.compile(r"\?|কখন|কটায়|ক'টায়|কটা|নাকি|কিনা|(^|\s)(কি|কী)(\s|।|$)|कब|कितने|क्या|(^|\s)(what|when|have i|did i)\b", re.I)
+
+
+def medicine_fast(text):
+    """Medicine-time / 'have I taken it' QUESTIONS: answered from reminders and today's notes. 'Where is my medicine'
+    stays an object question; 'I took my tablet' / 'remember…' are statements to store."""
+    return bool(MEDICINE.search(text) and _ASKS.search(text)) and not _WHERE.search(text) and not remember_fast(text)
+
+
+FALL_ASK = {"bn": "আপনি ঠিক আছেন? আমি বাড়ির সবাইকে জানিয়ে দিয়েছি।", "hi": "आप ठीक हैं? मैंने घरवालों को बता दिया है।",
+            "en": "Are you all right? I have told the family."}
 
 
 _DAYS = {"bn": "সোমবার মঙ্গলবার বুধবার বৃহস্পতিবার শুক্রবার শনিবার রবিবার".split(),
@@ -268,6 +286,27 @@ _PARTS = {"bn": ("ভোর", "সকাল", "দুপুর", "বিকে�
 def _digits(n, lang):
     base = {"bn": 0x09E6, "hi": 0x0966}.get(lang)
     return "".join(chr(base + int(d)) for d in str(n)) if base else str(n)
+
+
+def clock_words(h, m, lang):
+    """'08:30' in the patient's words, written by code: the model turned 08:30 into 'eight to half past eight'."""
+    part = 0 if h < 6 else 1 if h < 12 else 2 if h < 15 else 3 if h < 17 else 4 if h < 20 else 5
+    hh, mm = _digits(h % 12 or 12, lang), _digits(f"{m:02d}", lang)
+    if lang == "bn":
+        return f"{_PARTS['bn'][part]} {hh}টা {mm} মিনিটে"
+    if lang == "hi":
+        return f"{_PARTS['hi'][part]} {hh} बजकर {mm} मिनट पर"
+    return f"{h % 12 or 12}:{m:02d} {'am' if h < 12 else 'pm'}"
+
+
+MED_TIME = {"bn": "ওষুধের সময়: {text}, {when}।", "hi": "दवा का समय: {text}, {when}।", "en": "Medicine time: {text}, {when}."}
+MED_DAILY = {"bn": "প্রতিদিন {t}", "hi": "रोज़ {t}", "en": "every day at {t}"}
+MED_NONE = {"bn": "ওষুধের কোনো সময় এখনও ঠিক করা নেই। বাড়ির কাউকে জিজ্ঞেস করবেন?",
+            "hi": "दवा का कोई समय अभी तय नहीं है। घर में किसी से पूछ लें?",
+            "en": "No medicine times have been set yet. Shall we ask someone at home?"}
+MED_UNKNOWN = {"bn": "আজ ওষুধ খাওয়া হয়েছে কিনা কেউ আমাকে বলেনি, তাই আমি জানি না।",
+               "hi": "आज दवा ली या नहीं, यह किसी ने मुझे नहीं बताया, इसलिए मुझे पता नहीं।",
+               "en": "Nobody has told me today whether the medicine was taken, so I don't know."}
 
 
 def say_time(t, lang, call):
@@ -321,10 +360,17 @@ def say_as(chat, message, patient, lang="bn"):
               "sentences. Keep every fact exactly as given. Add no places, people, times or advice of your own.")
     # glossary only for place words actually in the message: a fixed example list got copied into answers
     # ("আলমারির উপরে রিমোটটা সোফার উপর") and without one, cupboard came out as cloth
-    words = [f"{en} = {tr[lang]}" for en, tr in PLACES.items() if lang in tr and re.search(rf"\b{en}", message, re.I)]
+    words = [f"{en} = {tr[lang]}" for en, tr in PLACES.items() if lang in tr and re.search(rf"\b{en}s?\b", message, re.I)]   # not "table" in "tablet"
     if words:
         system += " Place words: " + "; ".join(words) + "."
     return _in_script(chat, system, message, lang, 0.2)
+
+
+def translate(chat, text, lang):
+    """The family's own words (a reminder) in the patient's language: no greeting, nothing added."""
+    system = (f"Translate the text into {LANG.get(lang, lang)}, using only {LANG.get(lang, lang)} script. Output only the "
+              "translation: no greeting, no name, nothing added or left out.")
+    return _in_script(chat, system, text, lang, 0.0)
 
 
 def confidence_words(p):

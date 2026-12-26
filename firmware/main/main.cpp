@@ -5,10 +5,12 @@
 //   silence (max 12 s, with 1.5 s of pre-roll), POST it to the hub, play the reply. The hub drops the audio.
 // - Routine snapshot every SNAPSHOT_MS; slows to IDLE_SNAPSHOT_MS when the picture stops changing.
 // - Polls the hub for reminders to speak.
+// - Optional MPU6050: free fall + impact = possible fall -> snapshot, POST /api/wearable/fall, speak the reply.
 // Pins: camera = Seeed's XIAO ESP32S3 Sense map; PDM mic CLK 42 / DATA 41; amp BCLK D1(2) LRC D2(3) DIN D3(4);
-// button D0(1) to GND.
+// button D0(1) to GND; MPU6050 SDA D4(5) SCL D5(6).
 #include <cJSON.h>
 #include <driver/gpio.h>
+#include <driver/i2c_master.h>
 #include <driver/i2s_pdm.h>
 #include <driver/i2s_std.h>
 #include <esp_camera.h>
@@ -84,6 +86,7 @@ static PdmMic mic;
 static esphome::micro_wake_word::MicroWakeWord wake;
 static volatile bool g_detected = false;
 static volatile bool g_busy = false;     // main task owns the mic while recording
+static volatile bool g_fall = false;     // set by the motion task, handled by the main loop
 static std::string g_word;
 static i2s_chan_handle_t tx;
 
@@ -235,6 +238,43 @@ static void on_wake(const std::string &word) {
   g_busy = false;
 }
 
+// ---------------- fall sensor: MPU6050 at 50 Hz, +-16 g (2048 LSB/g)
+static void fall_task(void *) {
+  i2c_master_bus_config_t bc = {};
+  bc.i2c_port = I2C_NUM_0; bc.sda_io_num = GPIO_NUM_5; bc.scl_io_num = GPIO_NUM_6;
+  bc.clk_source = I2C_CLK_SRC_DEFAULT; bc.glitch_ignore_cnt = 7; bc.flags.enable_internal_pullup = true;
+  i2c_master_bus_handle_t bus;
+  i2c_master_dev_handle_t imu;
+  i2c_device_config_t dc = {};
+  dc.dev_addr_length = I2C_ADDR_BIT_LEN_7; dc.device_address = 0x68; dc.scl_speed_hz = 400000;
+  if (i2c_new_master_bus(&bc, &bus) != ESP_OK || i2c_master_probe(bus, 0x68, 50) != ESP_OK ||
+      i2c_master_bus_add_device(bus, &dc, &imu) != ESP_OK) {
+    ESP_LOGW(TAG, "no MPU6050: fall alerts off");
+    vTaskDelete(NULL);
+  }
+  const uint8_t wake_cmd[] = {0x6B, 0x00}, range[] = {0x1C, 0x18};   // leave sleep; accel +-16 g
+  i2c_master_transmit(imu, wake_cmd, 2, 50);
+  i2c_master_transmit(imu, range, 2, 50);
+  int free_ms = 0;
+  int64_t freefall_at = -1;
+  for (;;) {
+    uint8_t reg = 0x3B, d[6];
+    if (i2c_master_transmit_receive(imu, &reg, 1, d, 6, 50) == ESP_OK) {
+      float x = (int16_t)(d[0] << 8 | d[1]) / 2048.0f, y = (int16_t)(d[2] << 8 | d[3]) / 2048.0f,
+            z = (int16_t)(d[4] << 8 | d[5]) / 2048.0f, g = sqrtf(x * x + y * y + z * z);
+      int64_t now = esp_timer_get_time() / 1000;
+      free_ms = g < FALL_FREE_G ? free_ms + 20 : 0;
+      if (free_ms >= FALL_FREE_MS) freefall_at = now;
+      if (freefall_at >= 0 && now - freefall_at < 1000 && g > FALL_IMPACT_G) {
+        ESP_LOGW(TAG, "possible fall (impact %.1f g)", g);
+        g_fall = true;
+        freefall_at = -1;
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
+
 struct WW { const uint8_t *model; float cutoff; uint8_t window; const char *name; };
 
 static void wake_task(void *) {
@@ -260,6 +300,7 @@ extern "C" void app_main(void) {
                      .pull_down_en = GPIO_PULLDOWN_DISABLE, .intr_type = GPIO_INTR_DISABLE};
   gpio_config(&b);
   xTaskCreatePinnedToCore(wake_task, "wake", 8192, NULL, 5, NULL, 1);
+  xTaskCreatePinnedToCore(fall_task, "fall", 4096, NULL, 4, NULL, 0);
   int64_t next_snap = 0, next_poll = 0;
   for (;;) {
     int64_t now = esp_timer_get_time() / 1000;
@@ -268,6 +309,11 @@ extern "C" void app_main(void) {
       ESP_LOGI(TAG, "wake: %s", word.c_str());
       on_wake(word);
       g_detected = false;
+    }
+    if (g_fall) {                                 // picture first, so the family sees the moment
+      g_fall = false;
+      snapshot();
+      play_reply(http_post("/api/wearable/fall", nullptr, 0, "application/octet-stream"));
     }
     if (now >= next_snap) {
       snapshot();

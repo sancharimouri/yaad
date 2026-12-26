@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import time
 
 import numpy as np
@@ -20,7 +21,8 @@ class Hub:
                  settings=None, images_dir=None):
         self.p, self.m, self.chat = patient, memory, chat
         self.faces, self.objects, self.speech, self.embed = faces, objects, speech, embed
-        self.s = {"announce_names": True, "voice_match": 0.25, "max_speakers": 2, "keep_images_per_day": 6, **(settings or {})}
+        self.s = {"announce_names": True, "voice_match": 0.25, "max_speakers": 2, "keep_images_per_day": 6,
+                  "knife_alerts": True, "knife_conf": 0.3, "alert_every_min": 10, **(settings or {})}
         self.images_dir = images_dir or os.path.expanduser("~/.cache/yaad/images")
         self.cctv = {}                       # room -> callable returning a BGR frame (RTSP grabber)
 
@@ -47,11 +49,15 @@ class Hub:
 
     # ---------- camera (wearable routine snapshot or CCTV frame)
     def on_snapshot(self, img, source="camera", room=None):
-        seen = []
+        seen, knife = [], None
         listed = self.m.objects("listed")
-        for name, conf, box, where in self.objects.detect(img, listed) if listed else []:
-            self.m.saw(name, where, source, confidence=conf, room=room)
-            seen.append((name, where))
+        look = listed + (["knife"] if self.s["knife_alerts"] and "knife" not in listed else [])
+        for name, conf, box, where in self.objects.detect(img, look) if look else []:
+            if name == "knife" and conf >= self.s["knife_conf"]:
+                knife = self.alert("knife", img, f"A knife is in view of the {'room camera in the ' + room if room else 'wearable camera'}.")
+            if name in listed:
+                self.m.saw(name, where, source, confidence=conf, room=room)
+                seen.append((name, where))
         if self.s.get("new_objects", True):
             for name in self.objects.detect_any(img)[:10]:
                 if name not in listed:
@@ -62,7 +68,7 @@ class Hub:
         kept = None
         if people and self._kept_today() < self.s["keep_images_per_day"]:
             kept = self._keep(img, "family together" if len(people) > 1 else f"with {people[0]}", people)
-        return {"objects": seen, "people": people, "kept_image": kept}
+        return {"objects": seen, "people": people, "kept_image": kept, **(knife or {})}
 
     def _kept_today(self):
         start = dt.datetime.fromtimestamp(self.m.now()).replace(hour=0, minute=0, second=0).timestamp()
@@ -75,6 +81,34 @@ class Hub:
         cv2.imwrite(path, img)
         self.m.keep_image(path, reason, people)
         return path
+
+    # ---------- safety: falls (wearable motion sensor) and knives (camera); family phones get an alert
+    def alert(self, kind, img, text):
+        """At most one alert of a kind every alert_every_min minutes; None when held back."""
+        last = self.__dict__.setdefault("_alerted", {})
+        if self.m.now() - last.get(kind, 0) < self.s["alert_every_min"] * 60:
+            return None
+        last[kind] = self.m.now()
+        snap = None
+        if img is not None:
+            import cv2
+            os.makedirs(self.images_dir, exist_ok=True)
+            snap = os.path.join(self.images_dir, f"alert-{kind}-{int(self.m.now())}.jpg")   # not in the family album
+            cv2.imwrite(snap, img)
+        self.m.log("alert", what=kind, text=text)
+        return {"alert": text, "snapshot": snap}
+
+    def watch(self, img, room):
+        """A watched room camera: knives only (the full snapshot pipeline is too heavy every few seconds)."""
+        if not any(c >= self.s["knife_conf"] for _, c, _, _ in self.objects.detect(img, ["knife"])):
+            return None
+        return self.alert("knife", img, f"A knife is in view of the room camera in the {room}.")
+
+    def on_fall(self, img=None):
+        """Free fall then impact on the wearable: ask the patient, tell the family (no model call: it must be fast)."""
+        a = self.alert("fall", img, "Possible fall: the wearable felt a drop and a hard impact.") or {}
+        lang = self.lang()
+        return self.speak(brain.FALL_ASK.get(lang, brain.FALL_ASK["en"]), lang, **a)
 
     # ---------- wake-up: audio after a wake word fired (the recording is dropped after this call)
     def on_wake(self, pcm16k, word, img=None):
@@ -97,10 +131,15 @@ class Hub:
             if not chk["addressed"]:
                 return {"sleep": True, "heard": text}           # misfire: back to sleep (text shown to family only)
             out = {**self.handle(text, img=img), "heard": text}
-            if self.s["announce_names"] and img is not None and self.faces:
-                names = [f"{n} ({r})" for n, r in self.who(img) if n]
-                if names:
-                    out["names"] = names
+            found = [(n, r) for n, r in self.who(img) if n] if self.s["announce_names"] and img is not None and self.faces else []
+            if found:
+                out["names"] = [f"{n} ({r})" for n, r in found]
+                try:                                                # spoken first, from facts (the model only translates)
+                    line = brain.say_as(self.chat, " ".join(f"{n}, your {r}, is here with you." for n, r in found),
+                                        self.p, out["lang"])
+                    out.update(self.speak(line + " " + out["say"], out["lang"]))
+                except Exception:                                   # noqa: BLE001  names stay on the phone only
+                    pass
             return out
         speaker = self.speaker(pcm, img)
         try:
@@ -154,6 +193,10 @@ class Hub:
     def _handle(self, text, img=None, lang=None):
         known = self.m.objects() + self.m.objects("candidate")
         hit = brain.where_fast(text, known, self.m.object_words())
+        if brain.medicine_fast(text):
+            lang = lang or self.lang()
+            self.m.log("question", hour=dt.datetime.fromtimestamp(self.m.now()).hour, repeat=False, about="medicine")
+            return self.speak(self.medicine_answer(lang), lang)
         if brain.when_fast(text):
             lang = lang or self.lang()
             t = dt.datetime.fromtimestamp(self.m.now())
@@ -193,10 +236,12 @@ class Hub:
     def ask(self, text, lang=None, obj=None):
         lang = lang or self.lang()
         qid, rep = self.m.ask(text, self.embed(text), obj=obj) if self.embed else (None, None)
-        if rep and rep["answer"] and not self._news_since(rep["ts"], obj):
+        if rep:
             self.m.log("repeat_question", of=rep["id"], hour=dt.datetime.fromtimestamp(self.m.now()).hour)
-            self.m.set_answer(qid, rep["answer"])
-            return self.speak(rep["answer"], lang, repeat=True)  # same words, same cached audio
+            last = self.m.last_answer(rep["id"], qid)
+            if last and self.m.now() - last["ts"] < REUSE_H * 3600 and not self._news_since(last["ts"], obj):
+                self.m.set_answer(qid, last["answer"])
+                return self.speak(last["answer"], lang, repeat=True)  # same words, same cached audio
         diary = self.diary(obj)
         if obj:
             self.m.asked_about(obj)
@@ -207,6 +252,31 @@ class Hub:
             self.m.set_answer(qid, reply)
         self.m.log("question", hour=dt.datetime.fromtimestamp(self.m.now()).hour, repeat=bool(rep))
         return self.speak(reply, lang, diary=diary)
+
+    def medicine_answer(self, lang):
+        """Medicine reminders with their times, and what was said about medicine today. Times and fixed sentences are
+        written here; the model only translates the family's reminder text (if not already in the patient's script)
+        and today's notes."""
+        L = lambda d: d.get(lang, d["en"])                                     # noqa: E731
+        meds = [r for r in self.m.active_reminders() if brain.MEDICINE.search(r["text"])]
+        start = dt.datetime.fromtimestamp(self.m.now()).replace(hour=0, minute=0, second=0).timestamp()
+        today = [n for n in self.m.recent_notes(24) if n["ts"] >= start and brain.MEDICINE.search(n["summary"] or "")]
+        out = [] if meds else [L(brain.MED_NONE)]
+        for r in meds:
+            text = r["text"] if lang == "en" or not brain.latin_share(r["text"]) else \
+                brain.translate(self.chat, r["text"], lang)
+            sch = r["schedule"] or ""
+            mt = re.search(r"(\d\d):(\d\d)", sch)
+            t = brain.clock_words(int(mt.group(1)), int(mt.group(2)), lang) if mt else ""
+            when = L(brain.MED_DAILY).format(t=t) if sch.startswith("daily") else f"{sch[:10]} {t}"
+            out.append(L(brain.MED_TIME).format(text=text.strip().rstrip("।.").strip(), when=when))
+        for n in today:
+            lt = time.localtime(n["ts"])
+            out.append(brain.say_as(self.chat, f"Today at {brain.clock_words(lt.tm_hour, lt.tm_min, 'en')}, "
+                                               f"{n['speaker']} said: {n['summary']}", self.p, lang))
+        if meds and not today:
+            out.append(L(brain.MED_UNKNOWN))
+        return " ".join(out)
 
     def object_facts(self, obj):
         """'Where is X' answered from memory in plain English; the model only translates it (no room to invent)."""
@@ -230,7 +300,8 @@ class Hub:
     def _news_since(self, ts, obj):
         if obj and self.m.q("SELECT 1 FROM sightings WHERE object=? AND ts>?", obj.lower(), ts):
             return True
-        return bool(self.m.q("SELECT 1 FROM notes WHERE ts>?", ts))
+        return bool(self.m.q("SELECT 1 FROM notes WHERE ts>?", ts) or
+                    self.m.q("SELECT 1 FROM events WHERE kind='reminder_said' AND ts>?", ts))
 
     def diary(self, obj=None, hours=48):
         rows = []
@@ -294,7 +365,17 @@ class Hub:
         return out
 
 
+REUSE_H = 2      # a repeat gets the same words only within 2 h of the last answer (owner bug: 9 pm answer said at 8 am)
+
 # ---------- reminders that are due: "daily HH:MM" or an ISO date-time
+_SCHEDULE = re.compile(r"daily ([01]\d|2[0-3]):[0-5]\d|\d{4}-\d\d-\d\dT([01]\d|2[0-3]):[0-5]\d(:\d\d)?")
+
+
+def valid_schedule(schedule):
+    """Only these can ring: 'daily after breakfast' never would (approve/add refuse it)."""
+    return bool(_SCHEDULE.fullmatch((schedule or "").strip()))
+
+
 def _due(schedule, now):
     sch = (schedule or "").strip()
     return (sch.startswith("daily ") and sch[6:11] == now.strftime("%H:%M")) or sch[:16] == now.strftime("%Y-%m-%dT%H:%M")

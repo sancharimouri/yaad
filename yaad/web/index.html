@@ -45,6 +45,8 @@
   .wait { border-left: 4px solid var(--turmeric); padding-left: 12px; margin: 12px 0; }
   .said { padding: 10px 0; border-bottom: 1px solid var(--line); }
   .said .q { color: var(--ink-soft); font-size: 14px; }
+  .said.alert { border-left: 4px solid var(--sindoor); padding-left: 12px; font-weight: 600; color: var(--sindoor); }
+  .said img { display: block; max-width: 100%; border-radius: 10px; margin-top: 6px; }
   .mic { width: 100%; padding: 18px; font-size: 17px; margin-top: 8px; }
   .mic.rec { background: var(--sindoor); border-color: var(--sindoor); }
   .photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -102,6 +104,7 @@
     <input id="remText" placeholder="Blood pressure tablet after breakfast">
     <div class="pair"><input id="remTime" type="time" value="08:30"><input id="remBy" placeholder="Your name"></div>
     <button onclick="addReminder()">Add reminder</button>
+    <p class="err" id="remErr" role="alert"></p>
     <h2>Objects Yaad looks for</h2>
     <div class="sheet" id="objs"></div>
     <div class="pair"><input id="objName" placeholder="hearing aid"><button class="quiet" onclick="addObj()">Add object</button></div>
@@ -139,6 +142,8 @@
     <label><input type="checkbox" id="sNames" style="width:auto"> Say who is in front when Mon wakes</label>
     <label for="sCctv">Room cameras (one per line: room = rtsp address)</label>
     <textarea id="sCctv" rows="3" placeholder="bedroom = rtsp://192.168.1.20:8080/h264"></textarea>
+    <label for="sWatch">Watch these rooms for knives all the time (comma-separated, e.g. bedroom)</label>
+    <input id="sWatch" placeholder="bedroom, living room">
     <button onclick="saveSettings()">Save settings</button>
   </section>
 </main>
@@ -192,8 +197,12 @@ async function find() {
 }
 
 function showSaid(m, q) {
-  const d = document.createElement("div"); d.className = "said new";
-  d.innerHTML = (q ? `<div class="q">${esc(q)}</div>` : "") + esc(m.say) + (m.names ? `<div class="q">In front: ${m.names.map(esc).join(", ")}</div>` : "");
+  const d = document.createElement("div"); d.className = "said new" + (m.alert ? " alert" : "");
+  d.innerHTML = (q ? `<div class="q">${esc(q)}</div>` : "") + (m.alert ? `Alert: ${esc(m.alert)}` : "")
+    + (m.say ? (m.alert ? `<div class="q">Mon said: ${esc(m.say)}</div>` : esc(m.say)) : "")
+    + (m.names ? `<div class="q">In front: ${m.names.map(esc).join(", ")}</div>` : "")
+    + (m.snapshot_url ? `<img src="${esc(m.snapshot_url)}" alt="Camera picture from the moment of the alert">` : "");
+  if (m.alert) navigator.vibrate?.([400, 200, 400]);
   $("said").prepend(d);
   if (m.audio_url) new Audio(m.audio_url).play().catch(() => {});
 }
@@ -218,7 +227,8 @@ async function startRec() {
 }
 const mic = $("mic");
 mic.onpointerdown = async () => { try { await startRec(); mic.classList.add("rec"); mic.textContent = "Listening… let go to send"; mic.setAttribute("aria-pressed", "true"); }
-  catch { $("askErr").textContent = "Microphone blocked. Allow it in the browser, or type instead."; } };
+  catch { $("askErr").textContent = window.isSecureContext ? "Microphone blocked. Allow it in the browser, or type instead."
+    : "The microphone needs the https link run.sh prints (https://…:8443). Type instead, or open that link."; } };
 mic.onpointerup = mic.onpointerleave = async () => {
   if (!rec) return; const buf = await rec.stop(); rec = null;
   mic.classList.remove("rec"); mic.textContent = "Hold to speak"; mic.setAttribute("aria-pressed", "false");
@@ -228,25 +238,31 @@ mic.onpointerup = mic.onpointerleave = async () => {
 async function loadApprove() {
   const [rems, objs] = await Promise.all([api("/api/reminders"), api("/api/objects")]);
   const prop = rems.filter(r => r.status === "proposed");
-  $("pending").innerHTML = prop.map(r => `<div class="wait"><div>Reminder: ${esc(r.text)}</div><div class="conf">${esc(r.source)} · ${esc(r.schedule)}</div>
-      <div class="pair"><input type="time" id="t${r.id}" aria-label="Time"><button onclick="reviewRem(${r.id},true)">Approve</button><button class="quiet" onclick="reviewRem(${r.id},false)">Decline</button></div></div>`).join("")
+  const hhmm = s => (/^daily (\d\d:\d\d)$/.exec(s || "") || [])[1] || "";
+  $("pending").innerHTML = prop.map(r => `<div class="wait"><div>Reminder: ${esc(r.text)}</div><div class="conf">${esc(r.source)} · ${esc(r.schedule || "no time")}${/^(daily \d\d:\d\d|\d{4}-\d\d-\d\dT\d\d:\d\d)/.test(r.schedule || "") ? "" : " — pick a time to approve"}</div>
+      <div class="pair"><input type="time" id="t${r.id}" aria-label="Time" value="${hhmm(r.schedule)}"><button onclick="reviewRem(${r.id},true)">Approve</button><button class="quiet" onclick="reviewRem(${r.id},false)">Decline</button></div></div>`).join("")
     + objs.proposed.map(o => `<div class="wait"><div>Start tracking <b>${esc(o.name)}</b>?</div><div class="conf">seen on ${JSON.parse(o.seen_days).length} days, asked about ${o.asked} times</div>
       <div class="pair"><button onclick="reviewObj('${esc(o.name)}',true)">Track it</button><button class="quiet" onclick="reviewObj('${esc(o.name)}',false)">Ignore</button></div></div>`).join("")
     || `<p class="hint">Nothing waiting.</p>`;
   const n = prop.length + objs.proposed.length; $("nPending").hidden = !n; $("nPending").textContent = n;
-  $("active").innerHTML = rems.filter(r => r.status === "active").map(r => `<div class="row"><time>${esc(r.schedule.replace("daily ", ""))}</time><div>${esc(r.text)}<div class="conf">approved by ${esc(r.approved_by)}</div></div></div>`).join("") || `<p class="hint">No reminders yet.</p>`;
+  $("active").innerHTML = rems.filter(r => r.status === "active").map(r => `<div class="row"><time>${esc(r.schedule.replace("daily ", ""))}</time><div>${esc(r.text)}<div class="conf">approved by ${esc(r.approved_by)}</div>${/^(daily \d\d:\d\d|\d{4}-\d\d-\d\dT\d\d:\d\d)/.test(r.schedule || "") ? "" : `<div class="err">No time set: this reminder will not ring. Add it again with a time.</div>`}</div></div>`).join("") || `<p class="hint">No reminders yet.</p>`;
   $("objs").innerHTML = objs.listed.map(o => `<div class="row"><time></time><div>${esc(o.name)}
     <input class="words" value="${esc(o.words || "")}" placeholder="what the family calls it (চশমা, ऐनक)"
       aria-label="Words for ${esc(o.name)}" onchange="saveWords('${esc(o.name)}', this.value)"></div></div>`).join("") || `<p class="hint">Add the things that go missing most.</p>`;
 }
+const alertBox = t => $("remErr").textContent = t;
 async function reviewRem(id, approve) {
   const t = $("t" + id)?.value;
-  await api(`/api/reminders/${id}/review`, {approve, by: $("remBy").value || "family", schedule: t ? "daily " + t : null}); loadApprove();
+  try { await api(`/api/reminders/${id}/review`, {approve, by: $("remBy").value || "family", schedule: t ? "daily " + t : null}); alertBox(""); }
+  catch (e) { alertBox(e.message); }
+  loadApprove();
 }
 async function reviewObj(name, approve) { await api(`/api/objects/${encodeURIComponent(name)}/review`, {approve}); loadApprove(); }
 async function addReminder() {
   if (!$("remText").value.trim()) return;
-  await api("/api/reminders", {text: $("remText").value, schedule: "daily " + $("remTime").value, by: $("remBy").value || "family"});
+  if (!$("remTime").value) { alertBox("Pick a time for the reminder."); return; }
+  try { await api("/api/reminders", {text: $("remText").value, schedule: "daily " + $("remTime").value, by: $("remBy").value || "family"}); alertBox(""); }
+  catch (e) { alertBox(e.message); return; }
   $("remText").value = ""; loadApprove();
 }
 async function saveWords(name, words) { await api(`/api/objects/${encodeURIComponent(name)}/words`, {words}); }
@@ -296,12 +312,14 @@ async function loadSettings() {
   $("sName").value = patient.name || ""; $("sCall").value = patient.address_as || "";
   $("sLang").value = patient.language; $("sNames").checked = !!settings.announce_names;
   $("sCctv").value = Object.entries(settings.cctv || {}).map(([k, v]) => `${k} = ${v}`).join("\n");
+  $("sWatch").value = (settings.watch_rooms || []).join(", ");
 }
 async function saveSettings() {
   const cctv = Object.fromEntries($("sCctv").value.split("\n").map(l => l.split("=").map(s => s.trim())).filter(p => p.length >= 2 && p[0]).map(p => [p[0], p.slice(1).join("=")]));
   const patient = {language: $("sLang").value, address_as: $("sCall").value.trim()};
   if ($("sName").value.trim()) patient.name = $("sName").value.trim();
-  await api("/api/settings", {patient, settings: {announce_names: $("sNames").checked, cctv}});
+  const watch_rooms = $("sWatch").value.split(",").map(s => s.trim()).filter(Boolean);
+  await api("/api/settings", {patient, settings: {announce_names: $("sNames").checked, cctv, watch_rooms}});
 }
 
 function connect() {

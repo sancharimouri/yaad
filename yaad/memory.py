@@ -239,14 +239,23 @@ class Memory:
         return qid, rep
 
     def find_repeat(self, v, obj=None):
-        """Same meaning within 24 h, and about the same object ("where are my keys" is no repeat of the spectacles)."""
+        """Same meaning earlier today (since midnight, at most 24 h), and about the same object ("where are my keys" is
+        no repeat of the spectacles). Yesterday's 9 pm question is not today's 8 am one."""
         best, score = None, REPEAT_SIM
+        lt = time.localtime(self.now())
+        midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
         for r in self.q("SELECT * FROM questions WHERE ts>=? AND repeat_of IS NULL AND obj IS ?",
-                        self.now() - REPEAT_WINDOW_H * 3600, obj):
+                        max(midnight, self.now() - REPEAT_WINDOW_H * 3600), obj):
             s = cosine(v, unvec(r["vec"]))
             if s >= score:
                 best, score = r, s
         return best
+
+    def last_answer(self, first_id, exclude=None):
+        """The newest answered ask of a repeated question (the first one or any repeat of it)."""
+        r = self.q("SELECT ts, answer FROM questions WHERE (id=? OR repeat_of=?) AND id IS NOT ? AND answer IS NOT NULL "
+                   "ORDER BY ts DESC LIMIT 1", first_id, first_id, exclude)
+        return r[0] if r else None
 
     def set_answer(self, qid, answer):
         self.x("UPDATE questions SET answer=? WHERE id=?", answer, qid)

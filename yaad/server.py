@@ -1,9 +1,10 @@
 """Hub HTTP server: the wearable, the phone app and CCTV all talk to this.
 
-    YAAD_HOME=~/yaad-home uvicorn yaad.server:app --host 0.0.0.0 --port 8000
+    YAAD_HOME=~/yaad-home python -m yaad.server    (run.sh: http on 8000 for the wearable, https on 8443 for phones)
 
 Wearable: POST /api/wearable/snapshot (JPEG body), POST /api/wearable/wake?word=mon (16 kHz PCM16 or WAV body;
-optional JPEG in ?img_id from a snapshot just before), GET /api/wearable/pending (reminders to speak), audio via /audio/<f>.
+optional JPEG in ?img_id from a snapshot just before), POST /api/wearable/fall, GET /api/wearable/pending
+(reminders to speak), audio via /audio/<f>.
 Phone (PWA at /): ask, diary, approvals, enrolment, reports; answers are pushed on the /ws WebSocket.
 """
 from __future__ import annotations
@@ -23,7 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import brain, report
-from .hub import Hub
+from .hub import Hub, valid_schedule
 from .memory import Memory
 
 HOME = os.path.expanduser(os.environ.get("YAAD_HOME", "~/yaad-home"))
@@ -129,12 +130,15 @@ def decode_pcm(b: bytes):
 
 
 async def push(out):
-    """Send an answer to every phone; also queue it for the wearable."""
-    if not out or "say" not in out:
+    """Send an answer (or a safety alert) to every phone; also queue it for the wearable."""
+    if not out or not ("say" in out or out.get("alert")):
         return out
     if out.get("audio"):
         out["audio_url"] = "/audio/" + os.path.basename(out["audio"])
-    msg = {k: v for k, v in out.items() if k in ("say", "lang", "audio_url", "names", "snapshot", "certain", "repeat", "heard")}
+    if out.get("snapshot"):
+        out["snapshot_url"] = "/images/" + os.path.basename(out["snapshot"])
+    msg = {k: v for k, v in out.items()
+           if k in ("say", "lang", "audio_url", "names", "snapshot_url", "certain", "repeat", "heard", "alert")}
     for ws in list(PHONES):
         try:
             await ws.send_json(msg)
@@ -148,7 +152,17 @@ async def push(out):
 async def snapshot(request: Request, room: str | None = None):
     img = decode_img(await request.body())
     LAST_IMG["img"], LAST_IMG["ts"] = img, time.time()
-    return await asyncio.to_thread(HUB.on_snapshot, img, "camera", room)
+    out = await asyncio.to_thread(HUB.on_snapshot, img, "camera", room)
+    if out.get("alert"):
+        await push({"alert": out["alert"], "snapshot": out["snapshot"]})
+    return {k: v for k, v in out.items() if k != "snapshot"}
+
+
+@app.post("/api/wearable/fall")
+async def fall():
+    """The wearable's motion sensor felt a free fall and an impact; it snaps just before calling this."""
+    img = LAST_IMG.get("img") if time.time() - LAST_IMG.get("ts", 0) < 30 else None
+    return await push(await asyncio.to_thread(HUB.on_fall, img))
 
 
 @app.post("/api/wearable/wake")
@@ -297,11 +311,16 @@ def reminders():
 
 @app.post("/api/reminders")
 def add_reminder(text: str = Body(...), schedule: str = Body(...), by: str = Body(...)):
+    if not valid_schedule(schedule):
+        raise HTTPException(400, "Pick a time: a reminder without one never rings.")
     return {"id": HUB.m.add_reminder(text, schedule, by)}
 
 
 @app.post("/api/reminders/{rid}/review")
 def review_reminder(rid: int, approve: bool = Body(...), by: str = Body(...), schedule: str | None = Body(None)):
+    cur = HUB.m.q("SELECT schedule FROM reminders WHERE id=?", rid)
+    if approve and not valid_schedule(schedule or (cur[0]["schedule"] if cur else "")):
+        raise HTTPException(400, "Pick a time before approving: a reminder without one never rings.")
     if schedule:
         HUB.m.x("UPDATE reminders SET schedule=? WHERE id=?", schedule, rid)
     HUB.m.review_reminder(rid, approve, by)
@@ -374,9 +393,25 @@ def prune(folder, days):
     return len(gone)
 
 
+async def watch_loop():
+    """Room cameras the family chose (settings.watch_rooms) are checked for knives every watch_s seconds, not only
+    when someone asks. ponytail: one frame per room per round; a person-on-the-floor check would go here too."""
+    while True:
+        await asyncio.sleep(HUB.s.get("watch_s", 10))
+        for room in [r for r in HUB.s.get("watch_rooms", []) if r in HUB.cctv]:
+            try:
+                img = await asyncio.to_thread(HUB.cctv[room])
+                out = await asyncio.to_thread(HUB.watch, img, room) if img is not None else None
+                if out:
+                    await push(out)
+            except Exception as e:                       # noqa: BLE001  a dead camera must not stop the others
+                HUB.m.log("error", where="watch", room=room, error=repr(e)[:200])
+
+
 @app.on_event("startup")
 async def _start():
     asyncio.create_task(reminder_loop())
+    asyncio.create_task(watch_loop())
     asyncio.create_task(asyncio.to_thread(_warm))     # load the LLM now, not on the patient's first question
 
 
@@ -388,3 +423,28 @@ def _warm():
 
 
 app.mount("/", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "web"), html=True), name="web")
+
+
+def serve():
+    """Two listeners, one hub: http for the wearable (no TLS on the ESP32), https for phones (browsers only give the
+    microphone to https pages). Ctrl-C stops both."""
+    import uvicorn
+
+    class Both(uvicorn.Server):
+        def handle_exit(self, sig, frame):
+            for x in servers:
+                x.should_exit = True
+
+    cert, key = os.path.join(HOME, "cert.pem"), os.path.join(HOME, "cert.key")
+    servers = [Both(uvicorn.Config(app, host="0.0.0.0", port=int(os.environ.get("YAAD_PORT", 8000))))]
+    if os.path.exists(cert) and os.path.exists(key):
+        servers.append(Both(uvicorn.Config(app, host="0.0.0.0", port=int(os.environ.get("YAAD_HTTPS_PORT", 8443)),
+                                           ssl_certfile=cert, ssl_keyfile=key, lifespan="off")))
+
+    async def run():
+        await asyncio.gather(*(x.serve() for x in servers))
+    asyncio.run(run())
+
+
+if __name__ == "__main__":
+    serve()

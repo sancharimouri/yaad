@@ -23,22 +23,27 @@ into `~/.cache/yaad/` by hand.
 
 ## 2. Phone app
 
-On a phone on the same Wi-Fi, open the link `./run.sh` prints (`http://<laptop IP>:8000/?key=…`) once, then
-"Add to Home screen". The key keeps the diary private from everyone else on the Wi-Fi; it lives in
+On a phone on the same Wi-Fi, open the link `./run.sh` prints (`https://<laptop IP>:8443/?key=…`) once, then
+"Add to Home screen". The hub makes its own certificate, so the phone warns the first time: tap Advanced → Proceed.
+It has to be the https link: browsers block the microphone (hold to speak, voice recording) on plain http. The key keeps the diary private from everyone else on the Wi-Fi; it lives in
 `~/yaad-home/key` (delete the file and restart to change it, then reconnect each phone). Tabs:
 
 - **Today**: what Yaad remembers (where things are, who came, notes), find an object, kept photos.
 - **Ask**: type or hold to speak, as the patient would.
-- **Approve**: reminders Yaad suggests (nothing is reminded until a person approves it), new objects it noticed,
+- **Approve**: reminders Yaad suggests (nothing is reminded until a person approves it; each needs a clock time,
+  since "after breakfast" alone can never ring), new objects it noticed,
   and the objects list. Under each object, write the words the family uses for it ("চশমা, ঐনক"): Yaad then
   understands "where is my ঐনক" instantly.
 - **People**: add each family member with a photo (face) and a 5-second voice recording.
-- **Reports**: weekly and monthly PDFs for the doctor. **Settings**: language, saying names on wake, room cameras.
+- **Reports**: weekly and monthly PDFs for the doctor. **Settings**: language, saying names on wake, room cameras,
+  and the rooms to watch for knives all the time.
+- **Alerts** (red, with the camera picture): a possible fall (wearable motion sensor) or a knife in view of the
+  wearable or a watched room camera. They reach phones that have the app open.
 
 ## 3. Wearable (Seeed XIAO ESP32-S3 Sense)
 
 Parts: XIAO ESP32-S3 Sense (camera + microphone on board), MAX98357A amplifier, small 4–8 Ω speaker, push button,
-1000 mAh LiPo.
+1000 mAh LiPo, and optionally an MPU6050 motion sensor for fall alerts (without it, no fall alerts).
 
 | From | To |
 |---|---|
@@ -47,6 +52,8 @@ Parts: XIAO ESP32-S3 Sense (camera + microphone on board), MAX98357A amplifier, 
 | MAX98357A DIN | D3 (GPIO4) |
 | MAX98357A VIN / GND | 5V (or BAT) / GND |
 | Button | D0 (GPIO1) and GND |
+| MPU6050 SDA / SCL (optional) | D4 (GPIO5) / D5 (GPIO6) |
+| MPU6050 VCC / GND | 3V3 / GND |
 
 Flash (ESP-IDF ≥ 5.3):
 
@@ -56,6 +63,9 @@ cd firmware
 ./fetch_mww.sh
 idf.py set-target esp32s3 && idf.py build flash monitor
 ```
+
+Fall thresholds are in `main/config.h` (`FALL_*`): check on the real board that sitting down hard on a sofa does
+not trigger.
 
 It listens for "Mon", "Maa" and "Dida" on the board itself and only sends audio after a wake word or the button.
 The hub turns that audio into text and keeps only the text.

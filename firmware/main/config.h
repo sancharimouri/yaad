@@ -14,3 +14,10 @@
 // dida 9.6% / 1.3 (v3 at ~2/h: mon 17.6%, maa 13.2%, dida 9.6%). The hub sends Mon misfires back to sleep.
 #define WAKE_WORDS {{mon_start, 0.83f, 5, "mon"}, {maa_start, 0.77f, 5, "maa"}, {dida_start, 0.75f, 5, "dida"}}
 #define TENSOR_ARENA 30000
+
+// fall sensor (optional): MPU6050 on I2C, SDA D4 (GPIO5), SCL D5 (GPIO6). Not fitted = no fall alerts.
+// A fall = free fall (< FALL_FREE_G for FALL_FREE_MS) then an impact (> FALL_IMPACT_G) within 1 s.
+// Tune on the real board: a sofa sit-down must not trigger, a dropped-on-the-floor test should.
+#define FALL_FREE_G 0.45f
+#define FALL_FREE_MS 80
+#define FALL_IMPACT_G 2.5f
